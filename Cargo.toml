@@ -9,7 +9,11 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
-horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+# Craftorio fork: the mod API of the craftorio/horizon checkout beside this one, the one the shipped game is built from.
+horizon-mod-api = { path = "../horizon/crates/horizon-mod-api" }
 
 [dev-dependencies]
-horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api", features = ["testing"] }
+horizon-mod-api = { path = "../horizon/crates/horizon-mod-api", features = ["testing"] }
+
+# A mod is its own project, not a member of any workspace.
+[workspace]
