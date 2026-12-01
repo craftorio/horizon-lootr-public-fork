@@ -1,9 +1,9 @@
 name: Rust checks
 
+# Craftorio fork: run by hand only. The build uses our Horizon checkout beside this one (../horizon), which CI
+# does not have, and no longer the SDK of tools/sdk.py.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
