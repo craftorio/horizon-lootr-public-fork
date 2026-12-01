@@ -1,5 +1,9 @@
 # Lootr for Horizon
 
+## Craftorio fork
+
+This is the Craftorio fork of [allenplay7/lootr-horizon](https://github.com/allenplay7/lootr-horizon) 0.3.1 (remote `upstream`). It builds against our Horizon fork (`craftorio/horizon`, commit in `HORIZON_COMMIT`) with the mod API of our checkout beside this one (`../horizon`), not with `tools/sdk.py`. Builds go into the shared Cargo target `../horizon-work/cargo-target`. CI runs by hand only. The code is the original's; only the pins, the Cargo target and the paths differ. The licence (MIT, see [LICENSE](LICENSE), [LICENSE-Lootr](LICENSE-Lootr) and [NOTICE.md](NOTICE.md)) and the credits stay as they are. The Horizon revision named below is the original's.
+
 An unofficial native Rust port of Lootr's personal structure loot for Horizon's Minecraft 26.3 build. Each player gets their own copy of a converted container's loot, and a world restart preserves what each player left behind. [Lootr upstream](https://github.com/LootrMinecraft/Lootr)
 
 ## Install and play
