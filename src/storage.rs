@@ -2,6 +2,9 @@ use crate::api::{BlockEntityRef, Compound, Host, Identifier, ItemStack, ServerHo
 
 pub const TABLE: &str = "lootr_table";
 pub const TITLE: &str = "lootr_title";
+/// The loot seed of the vanilla container (`LootTableSeed`), kept as Java Lootr keeps it. Horizon's `roll_loot` takes
+/// no seed, so nothing reads it yet.
+pub const SEED: &str = "lootr_seed";
 pub const SLOTS: usize = 27;
 const PLAYER_PREFIX: &str = "lootr_player_";
 
@@ -18,10 +21,14 @@ pub fn initialize(
     host: &mut dyn ServerHost,
     entity: BlockEntityRef,
     table: &str,
+    seed: Option<i64>,
     title: Option<&str>,
 ) -> Result<(), ()> {
     let mut data = Compound::new();
     data.insert(TABLE.into(), Tag::String(table.into()));
+    if let Some(seed) = seed.filter(|seed| *seed != 0) {
+        data.insert(SEED.into(), Tag::Long(seed));
+    }
     if let Some(title) = title {
         data.insert(TITLE.into(), Tag::String(title.into()));
     }

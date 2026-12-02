@@ -65,6 +65,10 @@ pub fn convert(
     let original = host.block_entity(level, pos)?;
     let data = original.data(host)?;
     let table = storage::table(&data, "LootTable")?;
+    let seed = match data.get(&"LootTableSeed".into()) {
+        Some(Tag::Long(seed)) => Some(*seed),
+        _ => None,
+    };
     if data.contains_key(&"lock".into())
         || data.contains_key(&"Lock".into())
         || matches!(data.get(&"Items".into()), Some(Tag::List(items)) if !items.is_empty())
@@ -91,9 +95,9 @@ pub fn convert(
     if !level.set_block(host, pos, next_state, flags).ok()? {
         return None;
     }
-    let installed = host
-        .block_entity(level, pos)
-        .filter(|entity| storage::initialize(host, *entity, &table, title.as_deref()).is_ok());
+    let installed = host.block_entity(level, pos).filter(|entity| {
+        storage::initialize(host, *entity, &table, seed, title.as_deref()).is_ok()
+    });
     if installed.is_none()
         && level.set_block(host, pos, previous_state, flags).ok() == Some(true)
         && let Some(restored) = host.block_entity(level, pos)

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 mod commands;
 mod container;
+mod convert;
 mod lifecycle;
 mod parts;
 mod storage;
@@ -29,6 +30,7 @@ pub struct Lootr {
     menus: MenuSessions,
     pending: Mutex<HashMap<u128, (Container, i64)>>,
     settings: Arc<Mutex<Settings>>,
+    recheck: convert::Recheck,
 }
 
 impl Lootr {
@@ -320,7 +322,25 @@ impl Hooks for Lootr {
         }
     }
 
+    fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut api::ChunkLoadEvent<'_>) {
+        if let Some(level) = host.level(event.dimension) {
+            convert::convert_chunk(host, level, event.chunk);
+            self.recheck.add(event.dimension, event.chunk);
+        }
+    }
+
+    fn chunk_unload(&self, _: &mut dyn ServerHost, event: &mut api::ChunkUnloadEvent<'_>) {
+        self.recheck.forget(event.dimension, event.chunk);
+    }
+
+    fn level_tick_pre(&self, host: HostSide<'_>, event: &mut api::LevelTickPreEvent) {
+        if let HostSide::Server(host) = host {
+            convert::recheck(host, event.level, &self.recheck);
+        }
+    }
+
     fn level_unload(&self, _: &mut dyn ServerHost, event: &mut api::LevelUnloadEvent<'_>) {
+        self.recheck.take(event.dimension);
         self.menus
             .lock()
             .unwrap()
