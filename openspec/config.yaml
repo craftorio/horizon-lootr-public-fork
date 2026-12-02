@@ -1,0 +1,14 @@
+schema: spec-driven
+
+# What the AI is told when it writes this project's artifacts.
+context: |
+  Lootr for Horizon (`lootr`): the Craftorio fork of allenplay7/lootr-horizon, a Rust port of Java Lootr
+  (LootrMinecraft/Lootr) for Horizon (Minecraft 26.3 in Rust, our fork craftorio/horizon). Each player gets their
+  own copy of a structure container's loot. The port is MIT. Java Lootr's code is MIT, but its assets (textures,
+  models) are "All Rights Reserved" (LICENSE_ASSETS.txt): never copy them.
+  Read README.md and craftorio-launcher/docs/agent-rules.md first.
+  Write every artifact in Simplified English: short sentences, common words, active voice.
+
+rules:
+  tasks:
+    - End with the checks (`make check`), and how the change is checked in game.
