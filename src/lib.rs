@@ -1,219 +1,38 @@
 use mod_api as api;
 
 use api::{
-    BlockEntityRef, BlockUpdateFlags, Flow, Hand, Hooks, HostSide, HostTransaction,
-    InteractionResult, ItemStack, LevelRef, MenuClickedEvent, MenuClosedEvent, MenuReplace,
-    PlayerRef, Registrar, RegistrationContext, RightClickBlockEvent, ServerHost, Tag, Text,
+    Flow, Hand, Hooks, HostSide, HostTransaction, InteractionResult, MenuClickedEvent,
+    MenuClosedEvent, PlayerRef, Registrar, RegistrationContext, RightClickBlockEvent, ServerHost,
+    Text,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+mod commands;
+mod container;
 mod lifecycle;
+mod parts;
 mod storage;
 
-use lifecycle::{Settings, Visit};
+use lifecycle::Settings;
 
-const CHEST: &str = "lootr:lootr_chest";
-const TRAPPED_CHEST: &str = "lootr:lootr_trapped_chest";
-const BARREL: &str = "lootr:lootr_barrel";
-const SHULKER: &str = "lootr:lootr_shulker";
-
-fn replacement(block: &str) -> Option<&'static str> {
-    match block {
-        "minecraft:chest" => Some(CHEST),
-        "minecraft:trapped_chest" => Some(TRAPPED_CHEST),
-        "minecraft:barrel" => Some(BARREL),
-        name if name == "minecraft:shulker_box"
-            || name
-                .strip_prefix("minecraft:")
-                .is_some_and(|id| id.ends_with("_shulker_box")) =>
-        {
-            Some(SHULKER)
-        }
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Container {
-    entity: BlockEntityRef,
-    level: LevelRef,
-    pos: [i32; 3],
-}
-
-impl Container {
-    fn still_reachable(self, host: &dyn ServerHost, player: PlayerRef) -> bool {
-        player.level(host) == Some(self.level)
-            && player.is_spectator(host) == Some(false)
-            && host.block_entity(self.level, self.pos) == Some(self.entity)
-            && player.entity().position(host).is_some_and(|position| {
-                position
-                    .into_iter()
-                    .zip(center(self.pos))
-                    .map(|(player, container)| (player - container).powi(2))
-                    .sum::<f64>()
-                    <= 64.0
-            })
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Session {
-    window: i32,
-    generation: i64,
-    container: Container,
-}
-
-type MenuSessions = Arc<Mutex<HashMap<u128, Session>>>;
-
-fn opener_count(sessions: &MenuSessions, dimension: &str, pos: [i32; 3]) -> i32 {
-    sessions
-        .lock()
-        .unwrap()
-        .values()
-        .filter(|session| {
-            session.container.level.dimension_id() == dimension && session.container.pos == pos
-        })
-        .count()
-        .min(15) as i32
-}
-
-fn notify_trapped_change(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
-    if level
-        .block(host, pos)
-        .is_none_or(|block| block.id(host) != TRAPPED_CHEST)
-    {
-        return;
-    }
-    if let Some(state) = level.block_state(host, pos) {
-        let _ = level.update_neighbors(host, pos, state, api::NeighbourUpdate::Neighbours);
-        if let Some(y) = pos[1].checked_sub(1) {
-            let _ = level.update_neighbors(
-                host,
-                [pos[0], y, pos[2]],
-                state,
-                api::NeighbourUpdate::Neighbours,
-            );
-        }
-    }
-}
-
-struct TrappedRedstone {
-    menus: MenuSessions,
-}
-
-#[api::horizon_part]
-impl api::BlockPart for TrappedRedstone {
-    fn is_signal_source(&self, _: &dyn api::LevelHost, event: &mut api::IsSignalSourceEvent) {
-        event.source = true;
-    }
-
-    fn block_signal(&self, _: &dyn api::LevelHost, event: &mut api::BlockSignalEvent) {
-        let count = opener_count(
-            &self.menus,
-            event.dimension.key().id(),
-            [event.pos.x, event.pos.y, event.pos.z],
-        );
-        event.signal = if !event.direct || event.face == api::Direction::Up {
-            count
-        } else {
-            0
-        };
-    }
-}
-
-struct ComparatorPart {
-    settings: Arc<Mutex<Settings>>,
-}
-
-#[api::horizon_part]
-impl api::BlockPart for ComparatorPart {
-    fn has_analog_output(&self, _: &dyn api::LevelHost, event: &mut api::HasAnalogOutputEvent) {
-        event.output = true;
-    }
-
-    fn analog_output(&self, _: &dyn api::LevelHost, event: &mut api::AnalogOutputEvent) {
-        event.output = i32::from(self.settings.lock().unwrap().power_comparators());
-    }
-}
-
-fn close_menus_at(
-    host: &mut dyn ServerHost,
-    sessions: &MenuSessions,
-    level: LevelRef,
-    pos: [i32; 3],
-    selected: Option<u128>,
-) {
-    let mut menus = sessions.lock().unwrap();
-    let players: Vec<_> = menus
-        .iter()
-        .filter(|(uuid, session)| {
-            selected.is_none_or(|player| player == **uuid)
-                && session.container.level == level
-                && session.container.pos == pos
-        })
-        .map(|(uuid, _)| *uuid)
-        .collect();
-    for player in &players {
-        menus.remove(player);
-    }
-    drop(menus);
-    for player in players {
-        host.close_menu(player);
-    }
-    notify_trapped_change(host, level, pos);
-}
-
-struct TimerPart {
-    settings: Arc<Mutex<Settings>>,
-    menus: MenuSessions,
-}
-
-#[api::horizon_part]
-impl api::BlockPart for TimerPart {}
-
-#[api::horizon_part]
-impl api::BlockEntityPart for TimerPart {
-    fn block_entity_ticks(&self, _: &dyn api::Host, event: &mut api::BlockEntityTicksEvent<'_>) {
-        event.ticks = true;
-    }
-
-    fn block_entity_tick(
-        &self,
-        host: &mut dyn ServerHost,
-        event: &mut api::BlockEntityTickEvent<'_>,
-    ) {
-        let Some(level) = host.level(host.dimension()) else {
-            *event.reply = api::BlockEntityTickReply::Unchanged;
-            return;
-        };
-        let Some(now) = level.game_time(host) else {
-            *event.reply = api::BlockEntityTickReply::Unchanged;
-            return;
-        };
-        let settings = *self.settings.lock().unwrap();
-        match settings.visit(&mut event.entity.nbt, now, false) {
-            Visit::Ready => *event.reply = api::BlockEntityTickReply::Unchanged,
-            Visit::Changed => close_menus_at(host, &self.menus, level, event.pos, None),
-            Visit::Decayed => {
-                if level.remove_block(host, event.pos, false) {
-                    close_menus_at(host, &self.menus, level, event.pos, None);
-                }
-                *event.reply = api::BlockEntityTickReply::Unchanged;
-            }
-        }
-    }
-}
+use container::{
+    BARREL, CHEST, Container, SHULKER, TRAPPED_CHEST, active_data, convert, open, replacement,
+};
+use parts::{
+    ComparatorPart, MenuSessions, Session, TimerPart, TrappedRedstone, close_menus_at,
+    notify_trapped_change,
+};
 
 #[derive(Default)]
-struct Lootr {
+pub struct Lootr {
     menus: MenuSessions,
     pending: Mutex<HashMap<u128, (Container, i64)>>,
     settings: Arc<Mutex<Settings>>,
 }
 
 impl Lootr {
-    fn close_container_menus(
+    pub fn close_container_menus(
         &self,
         host: &mut dyn ServerHost,
         container: Container,
@@ -305,18 +124,12 @@ impl Hooks for Lootr {
                 .file(lifecycle::CONFIG_FILE),
         );
     }
-
     fn register_commands(
         &self,
         _: &mut dyn ServerHost,
         event: &mut api::RegisterCommandsEvent<'_>,
     ) {
-        event.commands.extend([
-            api::Command::op("lootr status <pos:block_pos>", 2),
-            api::Command::op("lootr reset-all <pos:block_pos>", 2),
-            api::Command::op("lootr reset-player <pos:block_pos> <player:player>", 2),
-            api::Command::op("lootr decay <pos:block_pos>", 2),
-        ]);
+        commands::register(event);
     }
 
     fn run_mod_command(
@@ -324,114 +137,7 @@ impl Hooks for Lootr {
         host: &mut dyn ServerHost,
         event: &mut api::RunModCommandEvent<'_>,
     ) -> Flow {
-        let [root, action] = &event.command.literals[..] else {
-            return Flow::Continue;
-        };
-        if root != "lootr" {
-            return Flow::Continue;
-        }
-        let respond = |host: &mut dyn ServerHost, message: String| {
-            let _ = host.commands().feedback(Text::literal(message));
-        };
-        if event.source.permission().level() < 2 {
-            respond(host, "Lootr commands require operator level 2.".into());
-            return Flow::Cancel;
-        }
-        let Some(api::CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
-            respond(host, "A block position is required.".into());
-            return Flow::Cancel;
-        };
-        let dimension = host.dimension().to_owned();
-        let Some(level) = host.level(&dimension) else {
-            respond(host, "The command dimension is not loaded.".into());
-            return Flow::Cancel;
-        };
-        if level.dimension() != event.command.dimension {
-            respond(host, "The command dimension is unavailable.".into());
-            return Flow::Cancel;
-        }
-        let Some(block) = level.block(host, *pos) else {
-            respond(host, "The target block is not loaded.".into());
-            return Flow::Cancel;
-        };
-        if !matches!(
-            block.id(host).as_str(),
-            CHEST | TRAPPED_CHEST | BARREL | SHULKER
-        ) {
-            respond(
-                host,
-                "The target is not a converted Lootr container.".into(),
-            );
-            return Flow::Cancel;
-        }
-        let Some(entity) = host.block_entity(level, *pos) else {
-            respond(host, "The Lootr block entity is unavailable.".into());
-            return Flow::Cancel;
-        };
-        let Some(mut data) = entity.data(host) else {
-            respond(host, "The Lootr data could not be read.".into());
-            return Flow::Cancel;
-        };
-        let container = Container {
-            entity,
-            level,
-            pos: *pos,
-        };
-        let location = format!("{dimension} {} {} {}", pos[0], pos[1], pos[2]);
-        match action.as_str() {
-            "status" => {
-                let (refresh, decay) = lifecycle::deadlines(&data);
-                respond(
-                    host,
-                    format!(
-                        "Lootr {location}: {} claims, refresh at {}, decay at {}.",
-                        storage::claimed_players(&data),
-                        refresh.map_or("disabled".into(), |tick| tick.to_string()),
-                        decay.map_or("disabled".into(), |tick| tick.to_string())
-                    ),
-                );
-            }
-            "reset-all" => {
-                storage::clear_inventories(&mut data);
-                lifecycle::advance_generation(&mut data);
-                if storage::replace(host, entity, data).is_ok() {
-                    self.close_container_menus(host, container, None);
-                    respond(host, format!("Reset all personal loot at {location}."));
-                } else {
-                    respond(host, "The Lootr reset could not be saved.".into());
-                }
-            }
-            "reset-player" => {
-                let Some(api::CommandArgumentValue::Player(player)) =
-                    event.command.argument("player")
-                else {
-                    respond(host, "An online player is required.".into());
-                    return Flow::Cancel;
-                };
-                let uuid = player.uuid();
-                if !storage::remove_inventory(&mut data, uuid) {
-                    respond(host, "That player has not claimed this container.".into());
-                } else if storage::replace(host, entity, data).is_ok() {
-                    self.close_container_menus(host, container, Some(uuid));
-                    respond(
-                        host,
-                        format!("Reset that player's personal loot at {location}."),
-                    );
-                } else {
-                    respond(host, "The Lootr reset could not be saved.".into());
-                }
-            }
-            "decay" => {
-                if level.remove_block(host, *pos, false) {
-                    self.close_container_menus(host, container, None);
-                    respond(host, format!("Removed Lootr container at {location}."));
-                } else {
-                    respond(host, "The Lootr container could not be removed.".into());
-                }
-            }
-            _ => return Flow::Continue,
-        }
-        Flow::Cancel
+        commands::run(self, host, event)
     }
 
     fn config_loading(&self, host: HostSide<'_>, event: &mut api::ConfigLoadingEvent<'_>) {
@@ -623,147 +329,5 @@ impl Hooks for Lootr {
             .lock()
             .unwrap()
             .retain(|_, (container, _)| container.level.dimension_id() != event.dimension);
-    }
-}
-
-fn center(pos: [i32; 3]) -> [f64; 3] {
-    pos.map(|coordinate| f64::from(coordinate) + 0.5)
-}
-
-fn convert(
-    host: &mut dyn ServerHost,
-    level: LevelRef,
-    pos: [i32; 3],
-    target: &str,
-) -> Option<BlockEntityRef> {
-    let original = host.block_entity(level, pos)?;
-    let data = original.data(host)?;
-    let table = storage::table(&data, "LootTable")?;
-    if data.contains_key(&"lock".into())
-        || data.contains_key(&"Lock".into())
-        || matches!(data.get(&"Items".into()), Some(Tag::List(items)) if !items.is_empty())
-    {
-        return None;
-    }
-    let facing = level.block_property(host, pos, "facing")?;
-    let previous_state = level.block_state(host, pos)?;
-    // Lootr turns each eligible half into a single chest. Neighbor shape updates
-    // separate the other half without replacing its pending table or inventory.
-    let waterlogged = if matches!(target, CHEST | TRAPPED_CHEST) {
-        format!(
-            ",type=single,waterlogged={}",
-            level.block_property(host, pos, "waterlogged")?
-        )
-    } else {
-        String::new()
-    };
-    let next_state = host.block_state_id(&format!("{target}[facing={facing}{waterlogged}]"))?;
-    let title = original.name(host);
-    let flags = BlockUpdateFlags::CLIENTS
-        | BlockUpdateFlags::NEIGHBORS
-        | BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
-    if !level.set_block(host, pos, next_state, flags).ok()? {
-        return None;
-    }
-    let installed = host
-        .block_entity(level, pos)
-        .filter(|entity| storage::initialize(host, *entity, &table, title.as_deref()).is_ok());
-    if installed.is_none()
-        && level.set_block(host, pos, previous_state, flags).ok() == Some(true)
-        && let Some(restored) = host.block_entity(level, pos)
-    {
-        let _ = restored.replace_data(host, data);
-    }
-    installed
-}
-
-fn active_data(
-    host: &mut dyn ServerHost,
-    container: Container,
-    settings: Settings,
-    opening: bool,
-) -> Result<Option<(api::Compound, bool)>, ()> {
-    let mut data = container.entity.data(host).ok_or(())?;
-    let now = container.level.game_time(host).ok_or(())?;
-    match settings.visit(&mut data, now, opening) {
-        Visit::Decayed => container
-            .level
-            .remove_block(host, container.pos, false)
-            .then_some(None)
-            .ok_or(()),
-        Visit::Changed if !opening => {
-            storage::replace(host, container.entity, data)?;
-            Ok(None)
-        }
-        visit => Ok(Some((data, matches!(visit, Visit::Changed)))),
-    }
-}
-
-fn open(
-    host: &mut dyn ServerHost,
-    container: Container,
-    player: u128,
-    settings: Settings,
-) -> Result<Option<(i32, i64)>, ()> {
-    let Some((mut data, changed)) = active_data(host, container, settings, true)? else {
-        return Ok(None);
-    };
-    let table = storage::table(&data, storage::TABLE).ok_or(())?;
-    let claimed = storage::has_inventory(&data, player);
-    let slots = if claimed {
-        storage::read_inventory(host, &data, player)?
-    } else {
-        let stacks = container
-            .level
-            .roll_loot(host, &table, center(container.pos), None, None)
-            .map_err(|_| ())?
-            .ok_or(())?;
-        let mut slots: Vec<Option<ItemStack>> =
-            stacks.into_iter().take(storage::SLOTS).map(Some).collect();
-        slots.resize_with(storage::SLOTS, || None);
-        storage::set_inventory(host, &mut data, player, &slots)?;
-        slots
-    };
-    let title = match data.get(&storage::TITLE.into()) {
-        Some(Tag::String(title)) => title.to_string_lossy(),
-        _ => "Personal Loot".into(),
-    };
-    let generation = lifecycle::generation(&data);
-    if changed || !claimed {
-        storage::replace(host, container.entity, data)?;
-    }
-    host.open_menu(
-        player,
-        3,
-        Text::literal(title),
-        slots,
-        MenuReplace::CloseFirst,
-    )
-    .map(|window| window.map(|id| (id, generation)))
-    .map_err(|_| ())
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::*;
-    use api::testing::FakeHost;
-
-    #[test]
-    fn operator_commands_are_registered_at_level_two() {
-        let mut host = FakeHost::new();
-        let mut commands = Vec::new();
-        Lootr::default().register_commands(
-            &mut host,
-            &mut api::RegisterCommandsEvent {
-                commands: &mut commands,
-            },
-        );
-        assert_eq!(commands.len(), 4);
-        assert!(commands.iter().all(|command| command.level == 2));
-        assert!(
-            commands.iter().any(
-                |command| command.usage == "lootr reset-player <pos:block_pos> <player:player>"
-            )
-        );
     }
 }
