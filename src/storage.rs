@@ -57,6 +57,18 @@ pub fn claimed_players(data: &Compound) -> usize {
         .count()
 }
 
+/// The players who have a personal inventory, as the 32 hex digits of their ids.
+pub fn openers(data: &Compound) -> Vec<String> {
+    data.keys()
+        .filter_map(|name| {
+            let name = name.to_string_lossy();
+            let id = name.strip_prefix(PLAYER_PREFIX)?;
+            (id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| id.to_owned())
+        })
+        .collect()
+}
+
 pub fn has_inventory(data: &Compound, player: u128) -> bool {
     data.contains_key(&player_key(player).as_str().into())
 }

@@ -12,6 +12,7 @@ mod commands;
 mod container;
 mod convert;
 mod lifecycle;
+mod look;
 mod parts;
 mod storage;
 

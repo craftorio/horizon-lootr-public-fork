@@ -126,6 +126,22 @@ impl api::BlockPart for TimerPart {}
 
 #[api::horizon_part]
 impl api::BlockEntityPart for TimerPart {
+    /// Clients get who has looted the container (`look::OPENERS`), for its look.
+    fn block_entity_update_tag(
+        &self,
+        event: &mut api::BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<api::Compound> {
+        Some(crate::look::update_tag(&event.entity.nbt))
+    }
+
+    fn block_entity_submit(
+        &self,
+        host: &dyn api::ClientHost,
+        event: &mut api::BlockEntitySubmitEvent<'_>,
+    ) {
+        crate::look::draw(host, event);
+    }
+
     fn block_entity_ticks(&self, _: &dyn api::Host, event: &mut api::BlockEntityTicksEvent<'_>) {
         event.ticks = true;
     }
